@@ -1,9 +1,11 @@
 // Token radar: build the entry's output from the sealed snapshot.
 //
-// This is the entrypoint. It reads the frozen DefiLlama snapshot, scores every
-// pre-token protocol with the comparables model in lib/model.ts, and writes the
-// ranked board, the dashboard data, the dashboard itself, the screenshots and the
-// dossier the judge reads. Node 22, standard library only, no network.
+// This is the entrypoint. It reads the frozen DefiLlama snapshot, ranks the whole pre-token
+// universe with the radar-3 model in lib/model.ts (a Huber size curve over the live comparables,
+// peer launch odds, a held-out backtest, bootstrap rank ranges and costed farm economics), and
+// writes the ranked board, the dashboard data, the dashboard itself, the screenshots and the
+// dossier the judge reads. Node 22, standard library only, no network, no clock: two runs
+// write the same bytes.
 //
 // Run it outside the grader with:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../kit/input/snapshot.json
@@ -96,10 +98,10 @@ function copyDir(from: string, to: string): string[] {
 
 copyDir(join(root, 'dashboard'), join(out, 'dashboard'));
 const shots = copyDir(join(root, 'screenshots'), join(out, 'screenshots'));
-if (shots.length < 3) {
+if (shots.length < 3 || shots.length > 4) {
   fail(
     `screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: ` +
-      'hand in 3, the board, a detail view and a filtered view',
+      'hand in 3 or 4, the board, a detail view and a filtered view',
   );
 }
 for (const name of shots) {
@@ -108,23 +110,33 @@ for (const name of shots) {
       `screenshots/${name}: a name is letters, digits and . _ -, 1 to 128 characters`,
     );
   }
+  const size = statSync(join(root, 'screenshots', name)).size;
+  if (size > SCREENSHOT_CAPS.max_bytes) {
+    fail(`screenshots/${name} is ${size} bytes, past the ${SCREENSHOT_CAPS.max_bytes}-byte cap`);
+  }
 }
 
 // The dossier goes last: the scorer rebuilds it from this /output and compares bytes.
-writeFileSync(
-  join(out, 'dossier.json'),
-  buildDossier(out, {
-    text_max_bytes: TEXT_MAX_BYTES,
-    screenshots: SCREENSHOT_CAPS,
-    dashboard: { max_files: 400, max_bytes: 4_194_304 },
-  }),
-);
+const dossier = buildDossier(out, {
+  text_max_bytes: TEXT_MAX_BYTES,
+  screenshots: SCREENSHOT_CAPS,
+  dashboard: { max_files: 400, max_bytes: 4_194_304 },
+});
+writeFileSync(join(out, 'dossier.json'), dossier);
+const dossierBytes = Buffer.byteLength(dossier);
+if (dossierBytes > 1_572_864) {
+  fail(`dossier.json is ${dossierBytes} bytes, past the 1.5 MiB cap: shrink the screenshots`);
+}
 
+const top = board[0]!;
 process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ` +
-    `${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored ` +
-    `(${radar.early_size} early, ${radar.live_size} live set aside)\n` +
+  `token radar: ${snapshot.protocols.length} protocols, ${radar.counts.live} live set aside, ` +
+    `${radar.counts.excluded_products} wrapped/staked products set aside, ${board.length} pre-token rows ranked ` +
+    `(watchlist ${radar.counts.watchlist}/${radar.counts.watchlist} covered)\n` +
+    `token radar: curve log mcap = ${radar.curve.intercept} + ${radar.curve.slope} x log tvl over ${radar.curve.n} comparables; ` +
+    `backtest median |log error| ${radar.validation.backtest.median_abs_log_error}, odds AUC ${radar.validation.odds.auc}\n` +
+    `token radar: top of the board ${top.name} at $${top.implied_value_usd} (rank range ${top.rank_range[0]}-${top.rank_range[1]}, launch odds ${(top.launch_odds * 100).toFixed(1)}%)\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ` +
     `${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} ` +
-    `(${shots.length} images) and ${join(out, 'dossier.json')}\n`,
+    `(${shots.length} images) and ${join(out, 'dossier.json')} (${dossierBytes} bytes)\n`,
 );
